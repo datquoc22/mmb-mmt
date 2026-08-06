@@ -1,8 +1,8 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
 # dependencies
-/node_modules
-/next-env.d.ts
+node_modules/
+next-env.d.ts
 /.pnp
 .pnp.*
 .yarn/*
@@ -15,9 +15,9 @@
 /coverage
 
 # next.js
-/.next/
-/.vinext/
-/out/
+.next/
+.vinext/
+out/
 
 # misc
 .DS_Store
@@ -35,10 +35,10 @@ yarn-error.log*
 # vercel
 .vercel
 
-/dist/
-/.wrangler/
-/outputs/
-/work/
+dist/
+.wrangler/
+outputs/
+work/
 /.devserver.*.log
 /.openai/
 /.codex/
