@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { FormEvent, KeyboardEvent, MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 
 type Device = {
@@ -49,6 +50,7 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const discoveryRef = useRef<WebSocket | null>(null);
   const agentRef = useRef<WebSocket | null>(null);
+  const screenObjectUrlRef = useRef<string | null>(null);
   const lastPointerSent = useRef(0);
 
   const selected = useMemo(() => devices.find((device) => device.device_id === selectedId) ?? devices[0], [devices, selectedId]);
@@ -56,8 +58,8 @@ export default function Home() {
   useEffect(() => () => {
     discoveryRef.current?.close();
     agentRef.current?.close();
-    if (screenUrl) URL.revokeObjectURL(screenUrl);
-  }, [screenUrl]);
+    if (screenObjectUrlRef.current) URL.revokeObjectURL(screenObjectUrlRef.current);
+  }, []);
 
   function notify(message: string) {
     setToast(message);
@@ -66,6 +68,11 @@ export default function Home() {
 
   function connectDiscovery(event?: FormEvent) {
     event?.preventDefault();
+    if (window.location.protocol === "https:" && discoveryUrl.startsWith("ws://")) {
+      setDiscoveryState("error");
+      notify("Trang HTTPS yêu cầu địa chỉ wss://. Hãy chạy bản local nếu server chỉ hỗ trợ ws://.");
+      return;
+    }
     discoveryRef.current?.close();
     setDiscoveryState("connecting");
     try {
@@ -79,7 +86,11 @@ export default function Home() {
       socket.onmessage = (event) => {
         try {
           const data = JSON.parse(String(event.data));
-          const list = data.devices ?? data.message ?? data;
+          let list = data.devices ?? data.message ?? data;
+          if (typeof list === "string") {
+            const parsed = JSON.parse(list);
+            list = parsed.devices ?? parsed;
+          }
           if (Array.isArray(list)) {
             const normalized = list.map((item: Record<string, unknown>) => ({
               device_id: String(item.device_id ?? item.id ?? item.machine_name),
@@ -101,6 +112,11 @@ export default function Home() {
 
   function connectAgent() {
     if (!selected) return;
+    if (window.location.protocol === "https:") {
+      setAgentState("error");
+      notify("Bản trực tuyến cần Agent hỗ trợ WSS. Với WS trong mạng LAN, hãy chạy Dashboard local.");
+      return;
+    }
     agentRef.current?.close();
     setAgentState("connecting");
     try {
@@ -114,10 +130,10 @@ export default function Home() {
       };
       socket.onmessage = (event) => {
         if (event.data instanceof Blob) {
-          setScreenUrl((old) => {
-            if (old) URL.revokeObjectURL(old);
-            return URL.createObjectURL(event.data);
-          });
+          if (screenObjectUrlRef.current) URL.revokeObjectURL(screenObjectUrlRef.current);
+          const nextUrl = URL.createObjectURL(event.data);
+          screenObjectUrlRef.current = nextUrl;
+          setScreenUrl(nextUrl);
           return;
         }
         try {
@@ -125,11 +141,15 @@ export default function Home() {
           if (data.what === "TerminalOutput" || data.type === "terminal") {
             setTerminalLines((lines) => [...lines, String(data.message ?? data.output ?? "")]);
           }
-          if (data.what === "ScreenFrame" && data.message) setScreenUrl(`data:image/jpeg;base64,${data.message}`);
+          if (data.what === "ScreenFrame" && data.message) {
+            if (screenObjectUrlRef.current) URL.revokeObjectURL(screenObjectUrlRef.current);
+            screenObjectUrlRef.current = null;
+            setScreenUrl(`data:image/jpeg;base64,${data.message}`);
+          }
         } catch { setTerminalLines((lines) => [...lines, String(event.data)]); }
       };
       socket.onerror = () => setAgentState("error");
-      socket.onclose = () => setAgentState("disconnected");
+      socket.onclose = () => setAgentState((state) => state === "error" ? "error" : "disconnected");
     } catch { setAgentState("error"); }
   }
 
@@ -235,9 +255,9 @@ function Overview({ onOpen }: { onOpen: (tab: Tab) => void }) {
 
 function ScreenPanel({ screenUrl, online, onCommand, onPointer, onKey }: { screenUrl: string | null; online: boolean; onCommand: (command: string) => void; onPointer: (e: MouseEvent<HTMLDivElement>, action: "move" | "down" | "up") => void; onKey: (e: KeyboardEvent<HTMLDivElement>, action: "down" | "up") => void }) {
   return <section className="panel screen-section"><div className="panel-toolbar"><div><strong>Màn hình từ xa</strong><small>{online ? "Đang nhận dữ liệu thời gian thực" : "Kết nối Agent để bắt đầu"}</small></div><div><button onClick={() => onCommand("start_screen")}>▶ Bắt đầu</button><button onClick={() => onCommand("stop_screen")}>■ Dừng</button><button onClick={() => document.documentElement.requestFullscreen?.()}>⛶ Toàn màn hình</button></div></div>
-    <div className="remote-screen" tabIndex={0} onMouseMove={(e) => onPointer(e, "move")} onMouseDown={(e) => onPointer(e, "down")} onMouseUp={(e) => onPointer(e, "up")} onContextMenu={(e) => e.preventDefault()} onKeyDown={(e) => onKey(e, "down")} onKeyUp={(e) => onKey(e, "up")}>
-      {screenUrl ? <img src={screenUrl} alt="Màn hình máy tính từ xa" /> : <div className="screen-empty"><span>▰</span><strong>Chưa có luồng màn hình</strong><p>Kết nối máy, sau đó nhấn “Bắt đầu”.</p><small>Nhấp vào khung này để gửi bàn phím và chuột.</small></div>}
-    </div>
+    <button type="button" className="remote-screen" aria-label="Khu vực điều khiển màn hình từ xa" onMouseMove={(e) => onPointer(e, "move")} onMouseDown={(e) => onPointer(e, "down")} onMouseUp={(e) => onPointer(e, "up")} onContextMenu={(e) => e.preventDefault()} onKeyDown={(e) => onKey(e, "down")} onKeyUp={(e) => onKey(e, "up")}>
+      {screenUrl ? <Image src={screenUrl} alt="Màn hình máy tính từ xa" fill unoptimized /> : <div className="screen-empty"><span>▰</span><strong>Chưa có luồng màn hình</strong><p>Kết nối máy, sau đó nhấn “Bắt đầu”.</p><small>Nhấp vào khung này để gửi bàn phím và chuột.</small></div>}
+    </button>
   </section>;
 }
 
@@ -246,5 +266,5 @@ function DataPanel({ title, columns, rows, action, onAction }: { title: string; 
 }
 
 function Terminal({ lines, command, setCommand, runCommand }: { lines: string[]; command: string; setCommand: (value: string) => void; runCommand: (event: FormEvent) => void }) {
-  return <section className="panel terminal"><div className="terminal-head"><span className="term-dot red" /><span className="term-dot yellow" /><span className="term-dot green" /><strong>Remote Terminal</strong></div><div className="terminal-output">{lines.map((line, i) => <p key={i}>{line}</p>)}</div><form onSubmit={runCommand}><span>C:\Users\Admin&gt;</span><input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="Nhập lệnh…" aria-label="Lệnh terminal" autoFocus /></form></section>;
+  return <section className="panel terminal"><div className="terminal-head"><span className="term-dot red" /><span className="term-dot yellow" /><span className="term-dot green" /><strong>Remote Terminal</strong></div><div className="terminal-output" aria-live="polite">{lines.map((line, i) => <p key={i}>{line}</p>)}</div><form onSubmit={runCommand}><span>C:\Users\Admin&gt;</span><input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="Nhập lệnh…" aria-label="Lệnh terminal" /><button type="submit">Gửi</button></form></section>;
 }
