@@ -1,14 +1,16 @@
 {
   "name": "discovery-server",
   "version": "1.0.0",
-  "description": "",
+  "description": "Dynamic WebSocket registry for RemoteDesk agents",
   "main": "index.js",
-  "type": "module" ,
+  "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "test": "node --test test-discovery.js"
   },
   "keywords": [],
-  "author": "",
+  "author": "RemoteDesk Team",
   "license": "ISC",
   "dependencies": {
     "ws": "^8.21.3"

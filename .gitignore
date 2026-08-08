@@ -38,6 +38,7 @@ yarn-error.log*
 dist/
 .wrangler/
 outputs/
+output/
 work/
 /.devserver.*.log
 /.openai/

@@ -1,105 +1,56 @@
-import { WebSocketServer } from "ws";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import test from "node:test";
+import WebSocket from "ws";
+import { createDiscoveryServer } from "./index.js";
 
-const pngFrame = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-  "base64"
-);
-
-// Discovery Server - port 5000
-const discovery = new WebSocketServer({ port: 5000 });
-
-discovery.on("connection", (socket) => {
-  console.log("Dashboard connected to Discovery Server");
-
-  socket.on("message", (raw) => {
-    try {
-      const data = JSON.parse(raw.toString());
-
-      if (data.type === "GET_LIST") {
-        socket.send(
-          JSON.stringify({
-            devices: [
-              {
-                device_id: "MOCK-PC-01",
-                machine_name: "Máy kiểm thử WebSocket",
-                ip: "127.0.0.1",
-                port: 8080,
-                os: "Windows 11 Test",
-              },
-            ],
-          })
-        );
-
-        console.log("Sent device list to Dashboard");
-      }
-    } catch (error) {
-      console.error("Discovery error:", error);
-    }
+function nextJson(socket) {
+  return new Promise((resolve, reject) => {
+    const onMessage = (raw) => {
+      cleanup();
+      resolve(JSON.parse(raw.toString()));
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    const cleanup = () => {
+      socket.off("message", onMessage);
+      socket.off("error", onError);
+    };
+    socket.on("message", onMessage);
+    socket.on("error", onError);
   });
-});
-
-// Agent Server - port 8080
-const agent = new WebSocketServer({ port: 8080 });
-
-agent.on("connection", (socket) => {
-  console.log("Dashboard connected to Agent");
-
-  socket.on("message", (raw) => {
-    try {
-      const data = JSON.parse(raw.toString());
-
-      console.log("Agent received:", data);
-
-      if (data.command === "get_system_info") {
-        socket.send(
-          JSON.stringify({
-            what: "SystemInfo",
-            os: "Windows 11 Test",
-            cpu: "Mock CPU",
-            ram: "8 GB",
-          })
-        );
-      }
-
-      if (data.command === "terminal") {
-        socket.send(
-          JSON.stringify({
-            what: "TerminalOutput",
-            message: `mock-output: ${data.value}`,
-          })
-        );
-      }
-
-      if (data.command === "start_screen") {
-        socket.send(pngFrame);
-
-        setTimeout(() => {
-          if (socket.readyState === socket.OPEN) {
-            socket.send(pngFrame);
-          }
-        }, 100);
-      }
-
-      if (data.command === "stop_screen") {
-        console.log("Screen stopped");
-      }
-    } catch (error) {
-      console.error("Agent error:", error);
-    }
-  });
-});
-
-function close() {
-  console.log("\nStopping servers...");
-  discovery.close();
-  agent.close();
 }
 
-process.on("SIGINT", close);
-process.on("SIGTERM", close);
+test("registers agents and publishes the live device list", async () => {
+  const logger = { info() {}, error() {} };
+  const instance = createDiscoveryServer({ port: 0, host: "127.0.0.1", staleMs: 10_000, logger });
+  await once(instance.server, "listening");
+  const port = instance.server.address().port;
+  const dashboard = new WebSocket(`ws://127.0.0.1:${port}`);
+  await once(dashboard, "open");
+  dashboard.send(JSON.stringify({ type: "GET_LIST" }));
+  const emptyList = await nextJson(dashboard);
+  assert.deepEqual(emptyList.devices, []);
 
-console.log("========================================");
-console.log("Mock servers are ready!");
-console.log("Discovery: ws://localhost:5000");
-console.log("Agent:     ws://localhost:8080");
-console.log("========================================");
+  const agent = new WebSocket(`ws://127.0.0.1:${port}`);
+  await once(agent, "open");
+  const registeredPromise = nextJson(agent);
+  const publishedPromise = nextJson(dashboard);
+  agent.send(JSON.stringify({ type: "ANNOUNCE", device_id: "TEST-PC", machine_name: "Test PC", port: 8080, os: "Windows" }));
+  const registered = await registeredPromise;
+  const published = await publishedPromise;
+  assert.equal(registered.type, "REGISTERED");
+  assert.equal(published.devices.length, 1);
+  assert.equal(published.devices[0].device_id, "TEST-PC");
+  assert.equal(published.devices[0].ip, "127.0.0.1");
+
+  const removedPromise = nextJson(dashboard);
+  agent.close();
+  const removed = await removedPromise;
+  assert.deepEqual(removed.devices, []);
+  dashboard.close();
+  await once(dashboard, "close");
+  await instance.close();
+});
