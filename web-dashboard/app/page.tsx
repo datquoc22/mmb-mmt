@@ -53,6 +53,7 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const discoveryRef = useRef<WebSocket | null>(null);
   const agentRef = useRef<WebSocket | null>(null);
+  const agentDeviceIdRef = useRef("");
   const screenObjectUrlRef = useRef<string | null>(null);
   const lastPointerSent = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
@@ -73,12 +74,47 @@ export default function Home() {
     return true;
   }, [notify]);
 
+  const clearScreenFrame = useCallback(() => {
+    if (screenObjectUrlRef.current) URL.revokeObjectURL(screenObjectUrlRef.current);
+    screenObjectUrlRef.current = null;
+    setScreenUrl(null);
+  }, []);
+
+  const resetAgentSession = useCallback(() => {
+    clearScreenFrame();
+    setSystemInfo({});
+    setTerminalLines(["RemoteDesk Console v1.0", "Kết nối một máy để bắt đầu phiên làm việc."]);
+    setTerminalCwd("C:\\Users");
+    setCurrentPath("");
+    setParentPath("");
+    setFiles([]);
+    setProcesses([]);
+    setApps([]);
+  }, [clearScreenFrame]);
+
+  const disconnectAgent = useCallback(() => {
+    const socket = agentRef.current;
+    agentRef.current = null;
+    agentDeviceIdRef.current = "";
+    socket?.close(1000, "Switching device");
+    setAgentState("disconnected");
+    resetAgentSession();
+  }, [resetAgentSession]);
+
   useEffect(() => () => {
-    discoveryRef.current?.close();
-    agentRef.current?.close();
+    const discoverySocket = discoveryRef.current;
+    const agentSocket = agentRef.current;
+    discoveryRef.current = null;
+    agentRef.current = null;
+    discoverySocket?.close();
+    agentSocket?.close();
     if (screenObjectUrlRef.current) URL.revokeObjectURL(screenObjectUrlRef.current);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (agentDeviceIdRef.current && agentDeviceIdRef.current !== selectedId) disconnectAgent();
+  }, [disconnectAgent, selectedId]);
 
   function connectDiscovery(event?: FormEvent) {
     event?.preventDefault();
@@ -87,17 +123,23 @@ export default function Home() {
       notify("Trang HTTPS cần địa chỉ wss://. Hãy chạy Dashboard local khi dùng ws:// trong mạng LAN.");
       return;
     }
-    discoveryRef.current?.close();
+    const previousSocket = discoveryRef.current;
+    discoveryRef.current = null;
+    previousSocket?.close();
+    setDevices([]);
+    setSelectedId("");
     setDiscoveryState("connecting");
     try {
       const socket = new WebSocket(discoveryUrl);
       discoveryRef.current = socket;
       socket.onopen = () => {
+        if (discoveryRef.current !== socket) return;
         setDiscoveryState("online");
         sendJson(socket, { type: "SUBSCRIBE" });
         notify("Đã kết nối Discovery Server.");
       };
       socket.onmessage = (event) => {
+        if (discoveryRef.current !== socket) return;
         try {
           const data = JSON.parse(String(event.data));
           if (!Array.isArray(data.devices)) return;
@@ -115,9 +157,18 @@ export default function Home() {
           notify("Discovery Server gửi dữ liệu không hợp lệ.");
         }
       };
-      socket.onerror = () => setDiscoveryState("error");
-      socket.onclose = () => setDiscoveryState((state) => state === "error" ? "error" : "disconnected");
+      socket.onerror = () => {
+        if (discoveryRef.current === socket) setDiscoveryState("error");
+      };
+      socket.onclose = () => {
+        if (discoveryRef.current !== socket) return;
+        discoveryRef.current = null;
+        setDevices([]);
+        setSelectedId("");
+        setDiscoveryState((state) => state === "error" ? "error" : "disconnected");
+      };
     } catch {
+      discoveryRef.current = null;
       setDiscoveryState("error");
     }
   }
@@ -129,19 +180,26 @@ export default function Home() {
       notify("Trang HTTPS cần Agent hỗ trợ WSS. Hãy chạy Dashboard local cho bản demo LAN.");
       return;
     }
-    agentRef.current?.close();
+    const previousSocket = agentRef.current;
+    agentRef.current = null;
+    agentDeviceIdRef.current = "";
+    previousSocket?.close(1000, "Reconnecting");
+    resetAgentSession();
     setAgentState("connecting");
     const query = agentToken ? `?token=${encodeURIComponent(agentToken)}` : "";
     try {
       const socket = new WebSocket(`ws://${selected.ip}:${selected.port}${query}`);
       socket.binaryType = "blob";
       agentRef.current = socket;
+      agentDeviceIdRef.current = selected.device_id;
       socket.onopen = () => {
+        if (agentRef.current !== socket) return;
         setAgentState("online");
         sendJson(socket, { command: "get_system_info" });
         notify(`Đã kết nối ${selected.machine_name}.`);
       };
       socket.onmessage = (event) => {
+        if (agentRef.current !== socket) return;
         if (event.data instanceof Blob) {
           if (screenObjectUrlRef.current) URL.revokeObjectURL(screenObjectUrlRef.current);
           const nextUrl = URL.createObjectURL(event.data);
@@ -173,14 +231,20 @@ export default function Home() {
         }
       };
       socket.onerror = () => {
+        if (agentRef.current !== socket) return;
         setAgentState("error");
         notify("Không thể kết nối Agent. Kiểm tra địa chỉ, token và cổng 8080.");
       };
       socket.onclose = () => {
+        if (agentRef.current !== socket) return;
+        agentRef.current = null;
+        agentDeviceIdRef.current = "";
         setAgentState((state) => state === "error" ? "error" : "disconnected");
-        setScreenUrl(null);
+        resetAgentSession();
       };
     } catch {
+      agentRef.current = null;
+      agentDeviceIdRef.current = "";
       setAgentState("error");
     }
   }
@@ -237,7 +301,7 @@ export default function Home() {
 
   return <main className="app-shell">
     <aside className="sidebar"><div className="brand"><span className="brand-mark">R</span><div><strong>RemoteDesk</strong><small>Control Center</small></div></div><nav>{nav.map((item) => <button key={item.id} className={activeTab === item.id ? "active" : ""} onClick={() => setActiveTab(item.id)}><span>{item.icon}</span>{item.label}</button>)}</nav><div className="sidebar-foot"><span className="pulse" /> Hệ thống sẵn sàng<small>Web Client · Phúc Lộc</small></div></aside>
-    <section className="workspace"><header className="topbar"><div><p className="eyebrow">BẢNG ĐIỀU KHIỂN</p><h1>{nav.find((item) => item.id === activeTab)?.label}</h1></div><form className="discovery-form" onSubmit={connectDiscovery}><label>Discovery Server<input value={discoveryUrl} onChange={(event) => setDiscoveryUrl(event.target.value)} aria-label="Địa chỉ Discovery Server" /></label><label>Agent token<input className="token-input" type="password" value={agentToken} onChange={(event) => setAgentToken(event.target.value)} placeholder="Không bắt buộc" aria-label="Agent token" /></label><button type="submit">{discoveryState === "connecting" ? "Đang nối…" : "Kết nối"}</button><span className={`connection ${discoveryState}`}>{discoveryState === "online" ? "Trực tuyến" : discoveryState === "error" ? "Lỗi kết nối" : discoveryState === "connecting" ? "Đang kết nối" : "Chưa kết nối"}</span></form></header>
+    <section className="workspace"><header className="topbar"><div><p className="eyebrow">BẢNG ĐIỀU KHIỂN</p><h1>{nav.find((item) => item.id === activeTab)?.label}</h1></div><form className="discovery-form" onSubmit={connectDiscovery}><label>Discovery Server<input value={discoveryUrl} onChange={(event) => setDiscoveryUrl(event.target.value)} aria-label="Địa chỉ Discovery Server" /></label><label>Agent token<input className="token-input" type="password" autoComplete="current-password" value={agentToken} onChange={(event) => setAgentToken(event.target.value)} placeholder="Không bắt buộc" aria-label="Agent token" /></label><button type="submit">{discoveryState === "connecting" ? "Đang nối…" : "Kết nối"}</button><span className={`connection ${discoveryState}`}>{discoveryState === "online" ? "Trực tuyến" : discoveryState === "error" ? "Lỗi kết nối" : discoveryState === "connecting" ? "Đang kết nối" : "Chưa kết nối"}</span></form></header>
       <div className="content"><section className="device-strip"><div className="section-heading"><div><h2>Thiết bị trong mạng</h2><p>{devices.length} thiết bị đang trực tuyến</p></div><button className="ghost" onClick={() => sendJson(discoveryRef.current, { type: "GET_LIST" })}>↻ Làm mới</button></div>{devices.length > 0 ? <div className="device-list">{devices.map((device) => <button key={device.device_id} className={`device-card ${selectedId === device.device_id ? "selected" : ""}`} onClick={() => setSelectedId(device.device_id)}><span className="device-icon">▰</span><span><strong>{device.machine_name}</strong><small>{device.ip}:{device.port}</small></span><i>ONLINE</i></button>)}</div> : <div className="empty-state">Kết nối Discovery Server và khởi động Agent để tìm máy trong mạng.</div>}</section>
         {selected ? <section className="selected-bar"><div><span className="computer-avatar">▰</span><div><strong>{selected.machine_name}</strong><p>{selected.os} · {selected.device_id}</p></div></div><div className="session-state"><span className={agentState === "online" ? "dot green" : "dot"} />{agentState === "online" ? "Phiên đang hoạt động" : "Chưa kết nối Agent"}</div><button className="primary" onClick={connectAgent}>{agentState === "connecting" ? "Đang kết nối…" : agentState === "online" ? "Kết nối lại" : "Kết nối máy"}</button></section> : <div className="selected-bar status-copy">Chưa chọn được máy. Hãy chạy Discovery Server và Agent trước.</div>}
         {activeTab === "overview" && <Overview info={systemInfo} onOpen={setActiveTab} />}
