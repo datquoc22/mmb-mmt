@@ -141,6 +141,9 @@ export default function Home() {
           if (data.what === "TerminalOutput" || data.type === "terminal") {
             setTerminalLines((lines) => [...lines, String(data.message ?? data.output ?? "")]);
           }
+          if (data.what === "SystemInfo") {
+          console.log("SystemInfo:", data);
+          }
           if (data.what === "ScreenFrame" && data.message) {
             if (screenObjectUrlRef.current) URL.revokeObjectURL(screenObjectUrlRef.current);
             screenObjectUrlRef.current = null;
